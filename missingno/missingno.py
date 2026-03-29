@@ -6,7 +6,282 @@ from scipy.cluster import hierarchy
 import seaborn as sns
 import pandas as pd
 from .utils import nullity_filter, nullity_sort
+from .config import _ChartConfig
 import warnings
+
+
+def _plot_matrix(df, config, ax=None):
+    height = df.shape[0]
+    width = df.shape[1]
+
+    z = df.notnull().values
+    g = np.zeros((height, width, 3), dtype=np.float32)
+
+    g[z < 0.5] = [1, 1, 1]
+    g[z > 0.5] = config.color
+
+    if ax is None:
+        plt.figure(figsize=config.get_figsize())
+        if config.sparkline:
+            gs = gridspec.GridSpec(1, 2, width_ratios=config.width_ratios)
+            gs.update(wspace=0.08)
+            ax1 = plt.subplot(gs[1])
+        else:
+            gs = gridspec.GridSpec(1, 1)
+        ax0 = plt.subplot(gs[0])
+    else:
+        if config.sparkline is not False:
+            warnings.warn(
+                "Plotting a sparkline on an existing axis is not currently supported. "
+                "To remove this warning, set sparkline=False."
+            )
+            config.sparkline = False
+        ax0 = ax
+
+    ax0.imshow(g, interpolation='none')
+
+    config.apply_config(ax0, 'matrix')
+
+    ax0.xaxis.tick_top()
+
+    if config.labels or (config.labels is None and len(df.columns) <= 50):
+        ha = 'left'
+        ax0.set_xticks(list(range(0, width)))
+        ax0.set_xticklabels(list(df.columns), rotation=config.label_rotation, ha=ha, fontsize=config.fontsize)
+    else:
+        ax0.set_xticks([])
+
+    if config.freq:
+        ts_list = []
+
+        if type(df.index) == pd.PeriodIndex:
+            ts_array = pd.date_range(df.index.to_timestamp().date[0],
+                                     df.index.to_timestamp().date[-1],
+                                     freq=config.freq).values
+
+            ts_ticks = pd.date_range(df.index.to_timestamp().date[0],
+                                     df.index.to_timestamp().date[-1],
+                                     freq=config.freq).map(lambda t:
+                                                    t.strftime('%Y-%m-%d'))
+
+        elif type(df.index) == pd.DatetimeIndex:
+            ts_array = pd.date_range(df.index[0], df.index[-1],
+                                     freq=config.freq).values
+
+            ts_ticks = pd.date_range(df.index[0], df.index[-1],
+                                     freq=config.freq).map(lambda t:
+                                                    t.strftime('%Y-%m-%d'))
+        else:
+            raise KeyError('Dataframe index must be PeriodIndex or DatetimeIndex.')
+        try:
+            for value in ts_array:
+                ts_list.append(df.index.get_loc(value))
+        except KeyError:
+            raise KeyError('Could not divide time index into desired frequency.')
+
+        ax0.set_yticks(ts_list)
+        ax0.set_yticklabels(ts_ticks, fontsize=int(config.fontsize / 16 * 20), rotation=0)
+    else:
+        ax0.set_yticks([0, df.shape[0] - 1])
+        ax0.set_yticklabels([1, df.shape[0]], fontsize=int(config.fontsize / 16 * 20), rotation=0)
+
+    in_between_point = [x + 0.5 for x in range(0, width - 1)]
+    for in_between_point in in_between_point:
+        ax0.axvline(in_between_point, linestyle='-', color='white')
+
+    if config.sparkline:
+        completeness_srs = df.notnull().astype(bool).sum(axis=1)
+        x_domain = list(range(0, height))
+        y_range = list(reversed(completeness_srs.values))
+        min_completeness = min(y_range)
+        max_completeness = max(y_range)
+        min_completeness_index = y_range.index(min_completeness)
+        max_completeness_index = y_range.index(max_completeness)
+
+        config.apply_config(ax1, 'sparkline')
+
+        ax1.plot(y_range, x_domain, color=config.color)
+
+        if config.labels:
+            label = 'Data Completeness'
+            if str(df.columns[0]).islower():
+                label = label.lower()
+            if str(df.columns[0]).isupper():
+                label = label.upper()
+
+            ha = 'left'
+            ax1.set_xticks([min_completeness + (max_completeness - min_completeness) / 2])
+            ax1.set_xticklabels([label], rotation=config.label_rotation, ha=ha, fontsize=config.fontsize)
+            ax1.xaxis.tick_top()
+            ax1.set_yticks([])
+        else:
+            ax1.set_xticks([])
+            ax1.set_yticks([])
+
+        ax1.annotate(max_completeness,
+                     xy=(max_completeness, max_completeness_index),
+                     xytext=(max_completeness + 2, max_completeness_index),
+                     fontsize=int(config.fontsize / 16 * 14),
+                     va='center',
+                     ha='left')
+        ax1.annotate(min_completeness,
+                     xy=(min_completeness, min_completeness_index),
+                     xytext=(min_completeness - 2, min_completeness_index),
+                     fontsize=int(config.fontsize / 16 * 14),
+                     va='center',
+                     ha='right')
+
+        ax1.set_xlim([min_completeness - 2, max_completeness + 2])
+        ax1.plot([min_completeness], [min_completeness_index], '.', color=config.color, markersize=10.0)
+        ax1.plot([max_completeness], [max_completeness_index], '.', color=config.color, markersize=10.0)
+
+        ax1.xaxis.set_ticks_position('none')
+
+    return ax0
+
+
+def _plot_bar(df, config, ax=None):
+    nullity_counts = len(df) - df.isnull().sum()
+
+    if config.orientation is None:
+        if len(df.columns) > 50:
+            orientation = 'left'
+        else:
+            orientation = 'bottom'
+    else:
+        orientation = config.orientation
+
+    if ax is None:
+        ax1 = plt.gca()
+        figsize = config.get_figsize()
+        if figsize is None:
+            if len(df.columns) <= 50 or orientation == 'top' or orientation == 'bottom':
+                figsize = (25, 10)
+            else:
+                figsize = (25, (25 + len(df.columns) - 50) * 0.5)
+    else:
+        ax1 = ax
+        figsize = None
+
+    plot_args = {'figsize': figsize, 'fontsize': config.fontsize, 'log': config.log, 'color': config.color, 'ax': ax1}
+    if orientation == 'bottom':
+        (nullity_counts / len(df)).plot.bar(**plot_args)
+    else:
+        (nullity_counts / len(df)).plot.barh(**plot_args)
+
+    axes = [ax1]
+
+    if config.labels or (config.labels is None and len(df.columns) <= 50):
+        ax1.set_xticklabels(
+            ax1.get_xticklabels(), rotation=config.label_rotation, ha='right', fontsize=config.fontsize
+        )
+
+        ax2 = ax1.twinx()
+        axes.append(ax2)
+        if not config.log:
+            ax1.set_ylim([0, 1])
+            ax2.set_yticks(ax1.get_yticks())
+            ax2.set_yticklabels([int(n * len(df)) for n in ax1.get_yticks()], fontsize=config.fontsize)
+        else:
+            ax2.set_yscale('log')
+            ax2.set_ylim(ax1.get_ylim())
+        ax2.set_yticklabels([int(n * len(df)) for n in ax1.get_yticks()], fontsize=config.fontsize)
+
+        ax3 = ax1.twiny()
+        axes.append(ax3)
+        ax3.set_xticks(ax1.get_xticks())
+        ax3.set_xlim(ax1.get_xlim())
+        ax3.set_xticklabels(
+            nullity_counts.values, fontsize=config.fontsize, rotation=config.label_rotation, ha='left'
+        )
+    else:
+        ax2 = ax1.twinx()
+
+        axes.append(ax2)
+        if not config.log:
+            ax1.set_xlim([0, 1])
+
+            ax2.set_xticks(ax1.get_xticks())
+            ax2.set_xticklabels([int(n * len(df)) for n in ax1.get_xticks()], fontsize=config.fontsize)
+
+            ax2.set_yticks(ax1.get_yticks())
+            ax2.set_yticklabels(nullity_counts.values, fontsize=config.fontsize, ha='left')
+        else:
+            ax1.set_xscale('log')
+            ax1.set_xlim(ax1.get_xlim())
+
+            ax2.set_xticks(ax1.get_xticks())
+            ax2.set_xticklabels([int(n * len(df)) for n in ax1.get_xticks()], fontsize=config.fontsize)
+
+            ax2.set_yticks(ax1.get_yticks())
+            ax2.set_yticklabels(nullity_counts.values, fontsize=config.fontsize, ha='left')
+
+        ax3 = ax1.twiny()
+
+        axes.append(ax3)
+        ax3.set_yticks(ax1.get_yticks())
+        if config.log:
+            ax3.set_xscale('log')
+            ax3.set_xlim(ax1.get_xlim())
+        ax3.set_ylim(ax1.get_ylim())
+
+    ax3.grid(False)
+
+    for ax in axes:
+        config.apply_config(ax, 'bar')
+
+    return ax1
+
+
+def _plot_heatmap(df, config, ax=None):
+    if ax is None:
+        plt.figure(figsize=config.get_figsize())
+        ax0 = plt.gca()
+    else:
+        ax0 = ax
+
+    df = df.iloc[:, [i for i, n in enumerate(np.var(df.isnull(), axis='rows')) if n > 0]]
+
+    corr_mat = df.isnull().corr()
+    mask = np.zeros_like(corr_mat)
+    mask[np.triu_indices_from(mask)] = True
+
+    if config.labels:
+        sns.heatmap(corr_mat, mask=mask, cmap=config.cmap, ax=ax0, cbar=config.cbar,
+                    annot=True, annot_kws={'size': config.fontsize - 2},
+                    vmin=config.vmin, vmax=config.vmax)
+    else:
+        sns.heatmap(corr_mat, mask=mask, cmap=config.cmap, ax=ax0, cbar=config.cbar,
+                    vmin=config.vmin, vmax=config.vmax)
+
+    ax0.xaxis.tick_bottom()
+    ax0.set_xticklabels(
+        ax0.xaxis.get_majorticklabels(), rotation=config.label_rotation, ha='right', fontsize=config.fontsize
+    )
+    ax0.set_yticklabels(ax0.yaxis.get_majorticklabels(), rotation=0, fontsize=config.fontsize)
+
+    config.apply_config(ax0, 'heatmap')
+
+    for text in ax0.texts:
+        text_content = text.get_text()
+        try:
+            t = float(text_content)
+        except ValueError:
+            continue
+        if 0.95 <= t < 1:
+            text.set_text('<1')
+        elif -1 < t <= -0.95:
+            text.set_text('>-1')
+        elif t == 1:
+            text.set_text('1')
+        elif t == -1:
+            text.set_text('-1')
+        elif -0.05 < t < 0.05:
+            text.set_text('')
+        else:
+            text.set_text(round(t, 1))
+
+    return ax0
 
 
 def matrix(
@@ -36,165 +311,18 @@ def matrix(
     df = nullity_filter(df, filter=filter, n=n, p=p)
     df = nullity_sort(df, sort=sort, axis='columns')
 
-    height = df.shape[0]
-    width = df.shape[1]
+    config = _ChartConfig(
+        figsize=figsize,
+        fontsize=fontsize,
+        color=color,
+        label_rotation=label_rotation,
+        labels=labels,
+        sparkline=sparkline,
+        width_ratios=width_ratios,
+        freq=freq
+    )
 
-    # z is the color-mask array, g is a NxNx3 matrix. Apply the z color-mask to set the RGB of each pixel.
-    z = df.notnull().values
-    g = np.zeros((height, width, 3), dtype=np.float32)
-
-    g[z < 0.5] = [1, 1, 1]
-    g[z > 0.5] = color
-
-    # Set up the matplotlib grid layout. A unary subplot if no sparkline, a left-right splot if yes sparkline.
-    if ax is None:
-        plt.figure(figsize=figsize)
-        if sparkline:
-            gs = gridspec.GridSpec(1, 2, width_ratios=width_ratios)
-            gs.update(wspace=0.08)
-            ax1 = plt.subplot(gs[1])
-        else:
-            gs = gridspec.GridSpec(1, 1)
-        ax0 = plt.subplot(gs[0])
-    else:
-        if sparkline is not False:
-            warnings.warn(
-                "Plotting a sparkline on an existing axis is not currently supported. "
-                "To remove this warning, set sparkline=False."
-            )
-            sparkline = False
-        ax0 = ax
-
-    # Create the nullity plot.
-    ax0.imshow(g, interpolation='none')
-
-    # Remove extraneous default visual elements.
-    ax0.set_aspect('auto')
-    ax0.grid(visible=False)
-    ax0.xaxis.tick_top()
-    ax0.xaxis.set_ticks_position('none')
-    ax0.yaxis.set_ticks_position('none')
-    ax0.spines['top'].set_visible(False)
-    ax0.spines['right'].set_visible(False)
-    ax0.spines['bottom'].set_visible(False)
-    ax0.spines['left'].set_visible(False)
-
-    # Set up and rotate the column ticks. The labels argument is set to None by default. If the user specifies it in
-    # the argument, respect that specification. Otherwise display for <= 50 columns and do not display for > 50.
-    if labels or (labels is None and len(df.columns) <= 50):
-        ha = 'left'
-        ax0.set_xticks(list(range(0, width)))
-        ax0.set_xticklabels(list(df.columns), rotation=label_rotation, ha=ha, fontsize=fontsize)
-    else:
-        ax0.set_xticks([])
-
-    # Adds Timestamps ticks if freq is not None, else set up the two top-bottom row ticks.
-    if freq:
-        ts_list = []
-
-        if type(df.index) == pd.PeriodIndex:
-            ts_array = pd.date_range(df.index.to_timestamp().date[0],
-                                     df.index.to_timestamp().date[-1],
-                                     freq=freq).values
-
-            ts_ticks = pd.date_range(df.index.to_timestamp().date[0],
-                                     df.index.to_timestamp().date[-1],
-                                     freq=freq).map(lambda t:
-                                                    t.strftime('%Y-%m-%d'))
-
-        elif type(df.index) == pd.DatetimeIndex:
-            ts_array = pd.date_range(df.index[0], df.index[-1],
-                                     freq=freq).values
-
-            ts_ticks = pd.date_range(df.index[0], df.index[-1],
-                                     freq=freq).map(lambda t:
-                                                    t.strftime('%Y-%m-%d'))
-        else:
-            raise KeyError('Dataframe index must be PeriodIndex or DatetimeIndex.')
-        try:
-            for value in ts_array:
-                ts_list.append(df.index.get_loc(value))
-        except KeyError:
-            raise KeyError('Could not divide time index into desired frequency.')
-
-        ax0.set_yticks(ts_list)
-        ax0.set_yticklabels(ts_ticks, fontsize=int(fontsize / 16 * 20), rotation=0)
-    else:
-        ax0.set_yticks([0, df.shape[0] - 1])
-        ax0.set_yticklabels([1, df.shape[0]], fontsize=int(fontsize / 16 * 20), rotation=0)
-
-    # Create the inter-column vertical grid.
-    in_between_point = [x + 0.5 for x in range(0, width - 1)]
-    for in_between_point in in_between_point:
-        ax0.axvline(in_between_point, linestyle='-', color='white')
-
-    if sparkline:
-        # Calculate row-wise completeness for the sparkline.
-        completeness_srs = df.notnull().astype(bool).sum(axis=1)
-        x_domain = list(range(0, height))
-        y_range = list(reversed(completeness_srs.values))
-        min_completeness = min(y_range)
-        max_completeness = max(y_range)
-        min_completeness_index = y_range.index(min_completeness)
-        max_completeness_index = y_range.index(max_completeness)
-
-        # Set up the sparkline, remove the border element.
-        ax1.grid(visible=False)
-        ax1.set_aspect('auto')
-        # GH 25
-        if int(mpl.__version__[0]) <= 1:
-            ax1.set_axis_bgcolor((1, 1, 1))
-        else:
-            ax1.set_facecolor((1, 1, 1))
-        ax1.spines['top'].set_visible(False)
-        ax1.spines['right'].set_visible(False)
-        ax1.spines['bottom'].set_visible(False)
-        ax1.spines['left'].set_visible(False)
-        ax1.set_ymargin(0)
-
-        # Plot sparkline---plot is sideways so the x and y axis are reversed.
-        ax1.plot(y_range, x_domain, color=color)
-
-        if labels:
-            # Figure out what case to display the label in: mixed, upper, lower.
-            label = 'Data Completeness'
-            if str(df.columns[0]).islower():
-                label = label.lower()
-            if str(df.columns[0]).isupper():
-                label = label.upper()
-
-            # Set up and rotate the sparkline label.
-            ha = 'left'
-            ax1.set_xticks([min_completeness + (max_completeness - min_completeness) / 2])
-            ax1.set_xticklabels([label], rotation=label_rotation, ha=ha, fontsize=fontsize)
-            ax1.xaxis.tick_top()
-            ax1.set_yticks([])
-        else:
-            ax1.set_xticks([])
-            ax1.set_yticks([])
-
-        # Add maximum and minimum labels, circles.
-        ax1.annotate(max_completeness,
-                     xy=(max_completeness, max_completeness_index),
-                     xytext=(max_completeness + 2, max_completeness_index),
-                     fontsize=int(fontsize / 16 * 14),
-                     va='center',
-                     ha='left')
-        ax1.annotate(min_completeness,
-                     xy=(min_completeness, min_completeness_index),
-                     xytext=(min_completeness - 2, min_completeness_index),
-                     fontsize=int(fontsize / 16 * 14),
-                     va='center',
-                     ha='right')
-
-        ax1.set_xlim([min_completeness - 2, max_completeness + 2])  # Otherwise the circles are cut off.
-        ax1.plot([min_completeness], [min_completeness_index], '.', color=color, markersize=10.0)
-        ax1.plot([max_completeness], [max_completeness_index], '.', color=color, markersize=10.0)
-
-        # Remove tick mark (only works after plotting).
-        ax1.xaxis.set_ticks_position('none')
-
-    return ax0
+    return _plot_matrix(df, config, ax=ax)
 
 
 def bar(
@@ -222,114 +350,18 @@ def bar(
     """
     df = nullity_filter(df, filter=filter, n=n, p=p)
     df = nullity_sort(df, sort=sort, axis='rows')
-    nullity_counts = len(df) - df.isnull().sum()
 
-    if orientation is None:
-        if len(df.columns) > 50:
-            orientation = 'left'
-        else:
-            orientation = 'bottom'
+    config = _ChartConfig(
+        figsize=figsize,
+        fontsize=fontsize,
+        color=color,
+        label_rotation=label_rotation,
+        labels=labels,
+        log=log,
+        orientation=orientation
+    )
 
-    if ax is None:
-        ax1 = plt.gca()
-        if figsize is None:
-            if len(df.columns) <= 50 or orientation == 'top' or orientation == 'bottom':
-                figsize = (25, 10)
-            else:
-                figsize = (25, (25 + len(df.columns) - 50) * 0.5)
-    else:
-        ax1 = ax
-        figsize = None  # for behavioral consistency with other plot types, re-use the given size
-
-    plot_args = {'figsize': figsize, 'fontsize': fontsize, 'log': log, 'color': color, 'ax': ax1}
-    if orientation == 'bottom':
-        (nullity_counts / len(df)).plot.bar(**plot_args)
-    else:
-        (nullity_counts / len(df)).plot.barh(**plot_args)
-
-    axes = [ax1]
-
-    # Start appending elements, starting with a modified bottom x axis.
-    if labels or (labels is None and len(df.columns) <= 50):
-        ax1.set_xticklabels(
-            ax1.get_xticklabels(), rotation=label_rotation, ha='right', fontsize=fontsize
-        )
-
-        # Create the numerical ticks.
-        ax2 = ax1.twinx()
-        axes.append(ax2)
-        if not log:
-            ax1.set_ylim([0, 1])
-            ax2.set_yticks(ax1.get_yticks())
-            ax2.set_yticklabels([int(n * len(df)) for n in ax1.get_yticks()], fontsize=fontsize)
-        else:
-            # For some reason when a logarithmic plot is specified `ax1` always contains two more ticks than actually
-            # appears in the plot. The fix is to ignore the first and last entries. Also note that when a log scale
-            # is used, we have to make it match the `ax1` layout ourselves.
-            ax2.set_yscale('log')
-            ax2.set_ylim(ax1.get_ylim())
-        ax2.set_yticklabels([int(n * len(df)) for n in ax1.get_yticks()], fontsize=fontsize)
-
-        # Create the third axis, which displays columnar totals above the rest of the plot.
-        ax3 = ax1.twiny()
-        axes.append(ax3)
-        ax3.set_xticks(ax1.get_xticks())
-        ax3.set_xlim(ax1.get_xlim())
-        ax3.set_xticklabels(
-            nullity_counts.values, fontsize=fontsize, rotation=label_rotation, ha='left'
-        )
-    else:
-        # Create the numerical ticks.
-        ax2 = ax1.twinx()
-
-        axes.append(ax2)
-        if not log:
-            # Width
-            ax1.set_xlim([0, 1])
-
-            # Bottom
-            ax2.set_xticks(ax1.get_xticks())
-            ax2.set_xticklabels([int(n * len(df)) for n in ax1.get_xticks()], fontsize=fontsize)
-
-            # Right
-            ax2.set_yticks(ax1.get_yticks())
-            ax2.set_yticklabels(nullity_counts.values, fontsize=fontsize, ha='left')
-        else:
-            # For some reason when a logarithmic plot is specified `ax1` always contains two more ticks than actually
-            # appears in the plot. The fix is to ignore the first and last entries. Also note that when a log scale
-            # is used, we have to make it match the `ax1` layout ourselves.
-            ax1.set_xscale('log')
-            ax1.set_xlim(ax1.get_xlim())
-
-            # Bottom
-            ax2.set_xticks(ax1.get_xticks())
-            ax2.set_xticklabels([int(n * len(df)) for n in ax1.get_xticks()], fontsize=fontsize)
-
-            # Right
-            ax2.set_yticks(ax1.get_yticks())
-            ax2.set_yticklabels(nullity_counts.values, fontsize=fontsize, ha='left')
-
-        # Create the third axis, which displays columnar totals above the rest of the plot.
-        ax3 = ax1.twiny()
-
-        axes.append(ax3)
-        ax3.set_yticks(ax1.get_yticks())
-        if log:
-            ax3.set_xscale('log')
-            ax3.set_xlim(ax1.get_xlim())
-        ax3.set_ylim(ax1.get_ylim())
-
-    ax3.grid(False)
-
-    for ax in axes:
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)
-        ax.spines['left'].set_visible(False)
-        ax.xaxis.set_ticks_position('none')
-        ax.yaxis.set_ticks_position('none')
-
-    return ax1
+    return _plot_bar(df, config, ax=ax)
 
 
 def heatmap(
@@ -358,58 +390,21 @@ def heatmap(
     :param vmax: The normalized colormap threshold. Defaults to 1, e.g. the bottom of the color scale.
     :return: The plot axis.
     """
-    # Apply filters and sorts, set up the figure.
     df = nullity_filter(df, filter=filter, n=n, p=p)
     df = nullity_sort(df, sort=sort, axis='rows')
 
-    if ax is None:
-        plt.figure(figsize=figsize)
-        ax0 = plt.gca()
-    else:
-        ax0 = ax
-
-    # Remove completely filled or completely empty variables.
-    df = df.iloc[:, [i for i, n in enumerate(np.var(df.isnull(), axis='rows')) if n > 0]]
-
-    # Create and mask the correlation matrix. Construct the base heatmap.
-    corr_mat = df.isnull().corr()
-    mask = np.zeros_like(corr_mat)
-    mask[np.triu_indices_from(mask)] = True
-
-    if labels:
-        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
-                    annot=True, annot_kws={'size': fontsize - 2},
-                    vmin=vmin, vmax=vmax)
-    else:
-        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
-                    vmin=vmin, vmax=vmax)
-
-    # Apply visual corrections and modifications.
-    ax0.xaxis.tick_bottom()
-    ax0.set_xticklabels(
-        ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='right', fontsize=fontsize
+    config = _ChartConfig(
+        figsize=figsize,
+        fontsize=fontsize,
+        labels=labels,
+        label_rotation=label_rotation,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        cbar=cbar
     )
-    ax0.set_yticklabels(ax0.yaxis.get_majorticklabels(), rotation=0, fontsize=fontsize)
-    ax0.xaxis.set_ticks_position('none')
-    ax0.yaxis.set_ticks_position('none')
-    ax0.patch.set_visible(False)
 
-    for text in ax0.texts:
-        t = float(text.get_text())
-        if 0.95 <= t < 1:
-            text.set_text('<1')
-        elif -1 < t <= -0.95:
-            text.set_text('>-1')
-        elif t == 1:
-            text.set_text('1')
-        elif t == -1:
-            text.set_text('-1')
-        elif -0.05 < t < 0.05:
-            text.set_text('')
-        else:
-            text.set_text(round(t, 1))
-
-    return ax0
+    return _plot_heatmap(df, config, ax=ax)
 
 
 def dendrogram(
@@ -450,7 +445,6 @@ def dendrogram(
 
     df = nullity_filter(df, filter=filter, n=n, p=p)
 
-    # Link the hierarchical output matrix, figure out orientation, construct base dendrogram.
     x = np.transpose(df.isnull().astype(int).values)
     z = hierarchy.linkage(x, method)
 
@@ -470,27 +464,10 @@ def dendrogram(
         ax=ax0
     )
 
-    # Remove extraneous default visual elements.
-    ax0.set_aspect('auto')
-    ax0.grid(visible=False)
+    config = _ChartConfig(figsize=figsize, fontsize=fontsize, label_rotation=label_rotation)
+    config.apply_config(ax0, 'dendrogram')
+
     if orientation == 'bottom':
         ax0.xaxis.tick_top()
-    ax0.xaxis.set_ticks_position('none')
-    ax0.yaxis.set_ticks_position('none')
-    ax0.spines['top'].set_visible(False)
-    ax0.spines['right'].set_visible(False)
-    ax0.spines['bottom'].set_visible(False)
-    ax0.spines['left'].set_visible(False)
-    ax0.patch.set_visible(False)
-
-    # Set up the categorical axis labels and draw.
-    if orientation == 'bottom':
-        ax0.set_xticklabels(ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='left')
-    elif orientation == 'top':
-        ax0.set_xticklabels(ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='right')
-    if orientation == 'bottom' or orientation == 'top':
-        ax0.tick_params(axis='y', labelsize=int(fontsize / 16 * 20))
-    else:
-        ax0.tick_params(axis='x', labelsize=int(fontsize / 16 * 20))
 
     return ax0
