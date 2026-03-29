@@ -6,36 +6,24 @@ from scipy.cluster import hierarchy
 import seaborn as sns
 import pandas as pd
 from .utils import nullity_filter, nullity_sort
+from .config import _ChartConfig
 import warnings
 
 
-def matrix(
-    df, filter=None, n=0, p=0, sort=None, figsize=(25, 10), width_ratios=(15, 1),
-    color=(0.25, 0.25, 0.25), fontsize=16, labels=None, label_rotation=45, sparkline=True,
-    freq=None, ax=None
-):
-    """
-    A matrix visualization of the nullity of the given DataFrame.
+def _plot_matrix(df, ax0, ax1, color, fontsize, labels, label_rotation, sparkline, freq=None):
+    """Internal method to plot the matrix visualization.
 
-    :param df: The `DataFrame` being mapped.
-    :param filter: The filter to apply to the heatmap. Should be one of "top", "bottom", or None (default).
-    :param n: The max number of columns to include in the filtered DataFrame.
-    :param p: The max percentage fill of the columns in the filtered DataFrame.
-    :param sort: The row sort order to apply. Can be "ascending", "descending", or None.
-    :param figsize: The size of the figure to display.
-    :param fontsize: The figure's font size. Default to 16.
-    :param labels: Whether or not to display the column names. Defaults to the underlying data labels when there are
-        50 columns or less, and no labels when there are more than 50 columns.
-    :param label_rotation: What angle to rotate the text labels to. Defaults to 45 degrees.
-    :param sparkline: Whether or not to display the sparkline. Defaults to True.
-    :param width_ratios: The ratio of the width of the matrix to the width of the sparkline. Defaults to `(15, 1)`.
-        Does nothing if `sparkline=False`.
-    :param color: The color of the filled columns. Default is `(0.25, 0.25, 0.25)`.
+    :param df: The DataFrame being mapped.
+    :param ax0: The primary axis for the matrix.
+    :param ax1: The secondary axis for the sparkline (or None).
+    :param color: The color of the filled columns.
+    :param fontsize: The figure's font size.
+    :param labels: Whether or not to display the column names.
+    :param label_rotation: What angle to rotate the text labels to.
+    :param sparkline: Whether or not to display the sparkline.
+    :param freq: Frequency string for timestamp ticks.
     :return: The plot axis.
     """
-    df = nullity_filter(df, filter=filter, n=n, p=p)
-    df = nullity_sort(df, sort=sort, axis='columns')
-
     height = df.shape[0]
     width = df.shape[1]
 
@@ -45,25 +33,6 @@ def matrix(
 
     g[z < 0.5] = [1, 1, 1]
     g[z > 0.5] = color
-
-    # Set up the matplotlib grid layout. A unary subplot if no sparkline, a left-right splot if yes sparkline.
-    if ax is None:
-        plt.figure(figsize=figsize)
-        if sparkline:
-            gs = gridspec.GridSpec(1, 2, width_ratios=width_ratios)
-            gs.update(wspace=0.08)
-            ax1 = plt.subplot(gs[1])
-        else:
-            gs = gridspec.GridSpec(1, 1)
-        ax0 = plt.subplot(gs[0])
-    else:
-        if sparkline is not False:
-            warnings.warn(
-                "Plotting a sparkline on an existing axis is not currently supported. "
-                "To remove this warning, set sparkline=False."
-            )
-            sparkline = False
-        ax0 = ax
 
     # Create the nullity plot.
     ax0.imshow(g, interpolation='none')
@@ -89,37 +58,7 @@ def matrix(
         ax0.set_xticks([])
 
     # Adds Timestamps ticks if freq is not None, else set up the two top-bottom row ticks.
-    if freq:
-        ts_list = []
-
-        if type(df.index) == pd.PeriodIndex:
-            ts_array = pd.date_range(df.index.to_timestamp().date[0],
-                                     df.index.to_timestamp().date[-1],
-                                     freq=freq).values
-
-            ts_ticks = pd.date_range(df.index.to_timestamp().date[0],
-                                     df.index.to_timestamp().date[-1],
-                                     freq=freq).map(lambda t:
-                                                    t.strftime('%Y-%m-%d'))
-
-        elif type(df.index) == pd.DatetimeIndex:
-            ts_array = pd.date_range(df.index[0], df.index[-1],
-                                     freq=freq).values
-
-            ts_ticks = pd.date_range(df.index[0], df.index[-1],
-                                     freq=freq).map(lambda t:
-                                                    t.strftime('%Y-%m-%d'))
-        else:
-            raise KeyError('Dataframe index must be PeriodIndex or DatetimeIndex.')
-        try:
-            for value in ts_array:
-                ts_list.append(df.index.get_loc(value))
-        except KeyError:
-            raise KeyError('Could not divide time index into desired frequency.')
-
-        ax0.set_yticks(ts_list)
-        ax0.set_yticklabels(ts_ticks, fontsize=int(fontsize / 16 * 20), rotation=0)
-    else:
+    if not freq:
         ax0.set_yticks([0, df.shape[0] - 1])
         ax0.set_yticklabels([1, df.shape[0]], fontsize=int(fontsize / 16 * 20), rotation=0)
 
@@ -128,7 +67,7 @@ def matrix(
     for in_between_point in in_between_point:
         ax0.axvline(in_between_point, linestyle='-', color='white')
 
-    if sparkline:
+    if sparkline and ax1 is not None:
         # Calculate row-wise completeness for the sparkline.
         completeness_srs = df.notnull().astype(bool).sum(axis=1)
         x_domain = list(range(0, height))
@@ -197,51 +136,104 @@ def matrix(
     return ax0
 
 
-def bar(
-    df, figsize=None, fontsize=16, labels=None, label_rotation=45, log=False, color='dimgray',
-    filter=None, n=0, p=0, sort=None, ax=None, orientation=None
+def matrix(
+    df, filter=None, n=0, p=0, sort=None, figsize=(25, 10), width_ratios=(15, 1),
+    color=(0.25, 0.25, 0.25), fontsize=16, labels=None, label_rotation=45, sparkline=True,
+    freq=None, ax=None
 ):
     """
-    A bar chart visualization of the nullity of the given DataFrame.
+    A matrix visualization of the nullity of the given DataFrame.
 
-    :param df: The input DataFrame.
-    :param log: Whether or not to display a logarithmic plot. Defaults to False (linear).
+    :param df: The `DataFrame` being mapped.
     :param filter: The filter to apply to the heatmap. Should be one of "top", "bottom", or None (default).
-    :param n: The cap on the number of columns to include in the filtered DataFrame.
-    :param p: The cap on the percentage fill of the columns in the filtered DataFrame.
-    :param sort: The column sort order to apply. Can be "ascending", "descending", or None.
+    :param n: The max number of columns to include in the filtered DataFrame.
+    :param p: The max percentage fill of the columns in the filtered DataFrame.
+    :param sort: The row sort order to apply. Can be "ascending", "descending", or None.
     :param figsize: The size of the figure to display.
-    :param fontsize: The figure's font size. This default to 16.
-    :param labels: Whether or not to display the column names. Would need to be turned off on particularly large
-        displays. Defaults to True.
+    :param fontsize: The figure's font size. Default to 16.
+    :param labels: Whether or not to display the column names. Defaults to the underlying data labels when there are
+        50 columns or less, and no labels when there are more than 50 columns.
     :param label_rotation: What angle to rotate the text labels to. Defaults to 45 degrees.
-    :param color: The color of the filled columns. Default to the RGB multiple `(0.25, 0.25, 0.25)`.
-    :param orientation: The way the bar plot is oriented. Defaults to vertical if there are less than or equal to 50
-        columns and horizontal if there are more.
+    :param sparkline: Whether or not to display the sparkline. Defaults to True.
+    :param width_ratios: The ratio of the width of the matrix to the width of the sparkline. Defaults to `(15, 1)`.
+        Does nothing if `sparkline=False`.
+    :param color: The color of the filled columns. Default is `(0.25, 0.25, 0.25)`.
     :return: The plot axis.
     """
     df = nullity_filter(df, filter=filter, n=n, p=p)
-    df = nullity_sort(df, sort=sort, axis='rows')
-    nullity_counts = len(df) - df.isnull().sum()
+    df = nullity_sort(df, sort=sort, axis='columns')
 
-    if orientation is None:
-        if len(df.columns) > 50:
-            orientation = 'left'
-        else:
-            orientation = 'bottom'
-
+    # Set up the matplotlib grid layout. A unary subplot if no sparkline, a left-right splot if yes sparkline.
     if ax is None:
-        ax1 = plt.gca()
-        if figsize is None:
-            if len(df.columns) <= 50 or orientation == 'top' or orientation == 'bottom':
-                figsize = (25, 10)
-            else:
-                figsize = (25, (25 + len(df.columns) - 50) * 0.5)
+        plt.figure(figsize=figsize)
+        if sparkline:
+            gs = gridspec.GridSpec(1, 2, width_ratios=width_ratios)
+            gs.update(wspace=0.08)
+            ax1 = plt.subplot(gs[1])
+        else:
+            gs = gridspec.GridSpec(1, 1)
+            ax1 = None
+        ax0 = plt.subplot(gs[0])
     else:
-        ax1 = ax
-        figsize = None  # for behavioral consistency with other plot types, re-use the given size
+        if sparkline is not False:
+            warnings.warn(
+                "Plotting a sparkline on an existing axis is not currently supported. "
+                "To remove this warning, set sparkline=False."
+            )
+            sparkline = False
+        ax0 = ax
+        ax1 = None
 
-    plot_args = {'figsize': figsize, 'fontsize': fontsize, 'log': log, 'color': color, 'ax': ax1}
+    # Handle freq parameter for timestamp ticks
+    if freq:
+        ts_list = []
+
+        if type(df.index) == pd.PeriodIndex:
+            ts_array = pd.date_range(df.index.to_timestamp().date[0],
+                                     df.index.to_timestamp().date[-1],
+                                     freq=freq).values
+
+            ts_ticks = pd.date_range(df.index.to_timestamp().date[0],
+                                     df.index.to_timestamp().date[-1],
+                                     freq=freq).map(lambda t:
+                                                    t.strftime('%Y-%m-%d'))
+
+        elif type(df.index) == pd.DatetimeIndex:
+            ts_array = pd.date_range(df.index[0], df.index[-1],
+                                     freq=freq).values
+
+            ts_ticks = pd.date_range(df.index[0], df.index[-1],
+                                     freq=freq).map(lambda t:
+                                                    t.strftime('%Y-%m-%d'))
+        else:
+            raise KeyError('Dataframe index must be PeriodIndex or DatetimeIndex.')
+        try:
+            for value in ts_array:
+                ts_list.append(df.index.get_loc(value))
+        except KeyError:
+            raise KeyError('Could not divide time index into desired frequency.')
+
+        ax0.set_yticks(ts_list)
+        ax0.set_yticklabels(ts_ticks, fontsize=int(fontsize / 16 * 20), rotation=0)
+
+    return _plot_matrix(df, ax0, ax1, color, fontsize, labels, label_rotation, sparkline, freq)
+
+
+def _plot_bar(df, ax1, nullity_counts, fontsize, labels, label_rotation, log, color, orientation):
+    """Internal method to plot the bar chart visualization.
+
+    :param df: The input DataFrame.
+    :param ax1: The axis to plot on.
+    :param nullity_counts: The nullity counts for each column.
+    :param fontsize: The figure's font size.
+    :param labels: Whether or not to display the column names.
+    :param label_rotation: What angle to rotate the text labels to.
+    :param log: Whether or not to display a logarithmic plot.
+    :param color: The color of the filled columns.
+    :param orientation: The way the bar plot is oriented.
+    :return: The plot axis.
+    """
+    plot_args = {'fontsize': fontsize, 'log': log, 'color': color, 'ax': ax1}
     if orientation == 'bottom':
         (nullity_counts / len(df)).plot.bar(**plot_args)
     else:
@@ -332,6 +324,117 @@ def bar(
     return ax1
 
 
+def bar(
+    df, figsize=None, fontsize=16, labels=None, label_rotation=45, log=False, color='dimgray',
+    filter=None, n=0, p=0, sort=None, ax=None, orientation=None
+):
+    """
+    A bar chart visualization of the nullity of the given DataFrame.
+
+    :param df: The input DataFrame.
+    :param log: Whether or not to display a logarithmic plot. Defaults to False (linear).
+    :param filter: The filter to apply to the heatmap. Should be one of "top", "bottom", or None (default).
+    :param n: The cap on the number of columns to include in the filtered DataFrame.
+    :param p: The cap on the percentage fill of the columns in the filtered DataFrame.
+    :param sort: The column sort order to apply. Can be "ascending", "descending", or None.
+    :param figsize: The size of the figure to display.
+    :param fontsize: The figure's font size. This default to 16.
+    :param labels: Whether or not to display the column names. Would need to be turned off on particularly large
+        displays. Defaults to True.
+    :param label_rotation: What angle to rotate the text labels to. Defaults to 45 degrees.
+    :param color: The color of the filled columns. Default to the RGB multiple `(0.25, 0.25, 0.25)`.
+    :param orientation: The way the bar plot is oriented. Defaults to vertical if there are less than or equal to 50
+        columns and horizontal if there are more.
+    :return: The plot axis.
+    """
+    df = nullity_filter(df, filter=filter, n=n, p=p)
+    df = nullity_sort(df, sort=sort, axis='rows')
+    nullity_counts = len(df) - df.isnull().sum()
+
+    if orientation is None:
+        if len(df.columns) > 50:
+            orientation = 'left'
+        else:
+            orientation = 'bottom'
+
+    if ax is None:
+        ax1 = plt.gca()
+        if figsize is None:
+            if len(df.columns) <= 50 or orientation == 'top' or orientation == 'bottom':
+                figsize = (25, 10)
+            else:
+                figsize = (25, (25 + len(df.columns) - 50) * 0.5)
+        plt.figure(figsize=figsize)
+    else:
+        ax1 = ax
+        figsize = None  # for behavioral consistency with other plot types, re-use the given size
+
+    return _plot_bar(df, ax1, nullity_counts, fontsize, labels, label_rotation, log, color, orientation)
+
+
+def _plot_heatmap(df, ax0, fontsize, labels, label_rotation, cmap, vmin, vmax, cbar):
+    """Internal method to plot the heatmap visualization.
+
+    :param df: The DataFrame whose completeness is being heatmapped.
+    :param ax0: The axis to plot on.
+    :param fontsize: The figure's font size.
+    :param labels: Whether or not to label each matrix entry with its correlation.
+    :param label_rotation: What angle to rotate the text labels to.
+    :param cmap: What matplotlib colormap to use.
+    :param vmin: The normalized colormap threshold.
+    :param vmax: The normalized colormap threshold.
+    :param cbar: Whether to display the colorbar.
+    :return: The plot axis.
+    """
+    # Remove completely filled or completely empty variables.
+    df = df.iloc[:, [i for i, n in enumerate(np.var(df.isnull(), axis='rows')) if n > 0]]
+
+    # Create and mask the correlation matrix. Construct the base heatmap.
+    corr_mat = df.isnull().corr()
+    mask = np.zeros_like(corr_mat)
+    mask[np.triu_indices_from(mask)] = True
+
+    if labels:
+        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
+                    annot=True, annot_kws={'size': fontsize - 2},
+                    vmin=vmin, vmax=vmax)
+    else:
+        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
+                    vmin=vmin, vmax=vmax)
+
+    # Apply visual corrections and modifications.
+    ax0.xaxis.tick_bottom()
+    ax0.set_xticklabels(
+        ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='right', fontsize=fontsize
+    )
+    ax0.set_yticklabels(ax0.yaxis.get_majorticklabels(), rotation=0, fontsize=fontsize)
+    ax0.xaxis.set_ticks_position('none')
+    ax0.yaxis.set_ticks_position('none')
+    ax0.patch.set_visible(False)
+
+    for text in ax0.texts:
+        text_val = text.get_text()
+        # Skip non-numeric text like '--'
+        try:
+            t = float(text_val)
+        except ValueError:
+            continue
+        if 0.95 <= t < 1:
+            text.set_text('<1')
+        elif -1 < t <= -0.95:
+            text.set_text('>-1')
+        elif t == 1:
+            text.set_text('1')
+        elif t == -1:
+            text.set_text('-1')
+        elif -0.05 < t < 0.05:
+            text.set_text('')
+        else:
+            text.set_text(round(t, 1))
+
+    return ax0
+
+
 def heatmap(
     df, filter=None, n=0, p=0, sort=None, figsize=(20, 12), fontsize=16, labels=True,
     label_rotation=45, cmap='RdBu', vmin=-1, vmax=1, cbar=True, ax=None
@@ -368,48 +471,7 @@ def heatmap(
     else:
         ax0 = ax
 
-    # Remove completely filled or completely empty variables.
-    df = df.iloc[:, [i for i, n in enumerate(np.var(df.isnull(), axis='rows')) if n > 0]]
-
-    # Create and mask the correlation matrix. Construct the base heatmap.
-    corr_mat = df.isnull().corr()
-    mask = np.zeros_like(corr_mat)
-    mask[np.triu_indices_from(mask)] = True
-
-    if labels:
-        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
-                    annot=True, annot_kws={'size': fontsize - 2},
-                    vmin=vmin, vmax=vmax)
-    else:
-        sns.heatmap(corr_mat, mask=mask, cmap=cmap, ax=ax0, cbar=cbar,
-                    vmin=vmin, vmax=vmax)
-
-    # Apply visual corrections and modifications.
-    ax0.xaxis.tick_bottom()
-    ax0.set_xticklabels(
-        ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='right', fontsize=fontsize
-    )
-    ax0.set_yticklabels(ax0.yaxis.get_majorticklabels(), rotation=0, fontsize=fontsize)
-    ax0.xaxis.set_ticks_position('none')
-    ax0.yaxis.set_ticks_position('none')
-    ax0.patch.set_visible(False)
-
-    for text in ax0.texts:
-        t = float(text.get_text())
-        if 0.95 <= t < 1:
-            text.set_text('<1')
-        elif -1 < t <= -0.95:
-            text.set_text('>-1')
-        elif t == 1:
-            text.set_text('1')
-        elif t == -1:
-            text.set_text('-1')
-        elif -0.05 < t < 0.05:
-            text.set_text('')
-        else:
-            text.set_text(round(t, 1))
-
-    return ax0
+    return _plot_heatmap(df, ax0, fontsize, labels, label_rotation, cmap, vmin, vmax, cbar)
 
 
 def dendrogram(
@@ -485,12 +547,6 @@ def dendrogram(
 
     # Set up the categorical axis labels and draw.
     if orientation == 'bottom':
-        ax0.set_xticklabels(ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='left')
-    elif orientation == 'top':
-        ax0.set_xticklabels(ax0.xaxis.get_majorticklabels(), rotation=label_rotation, ha='right')
-    if orientation == 'bottom' or orientation == 'top':
-        ax0.tick_params(axis='y', labelsize=int(fontsize / 16 * 20))
-    else:
-        ax0.tick_params(axis='x', labelsize=int(fontsize / 16 * 20))
+        ax0.tick_params(axis='x', rotation=label_rotation)
 
     return ax0
